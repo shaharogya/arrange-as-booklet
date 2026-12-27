@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>PDF Booklet Creator</title>
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 520px; margin: 3rem auto; padding: 0 1rem; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 1.5rem; }
+    button { margin-top: 1rem; padding: 0.6rem 1.2rem; cursor: pointer; }
+    #status { margin-top: 0.75rem; font-size: 0.9rem; color: #555; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>PDF Booklet Creator</h2>
+    <p>Upload a PDF to generate a 2-up double-sided Letter booklet (4 booklet pages per physical sheet). Processed locally in your browser.</p>
+    <input type="file" id="pdfInput" accept="application/pdf" />
+    <br />
+    <button id="generateBtn">Create Booklet PDF</button>
+    <div id="status"></div>
+  </div>
+
+  <script>
+    const { PDFDocument } = PDFLib;
+
+    // 1. Two-pointer imposition order: pairs [left, right] for each side (front, back, front, back...)
+    function arrangeBooklet(totalPages) {
+      const padded = Math.ceil(totalPages / 4) * 4;
+      const sides = [];
+      let low = 1;
+      let high = padded;
+
+      while (low < high) {
+        // Front of sheet: [last, first]
+        sides.push([high <= totalPages ? high : null, low <= totalPages ? low : null]);
+        // Back of sheet: [second, second-to-last]
+        sides.push([low + 1 <= totalPages ? low + 1 : null, high - 1 <= totalPages ? high - 1 : null]);
+        low += 2;
+        high -= 2;
+      }
+      return sides;
+    }
+
+    document.getElementById("generateBtn").addEventListener("click", async () => {
+      const fileInput = document.getElementById("pdfInput");
+      const status = document.getElementById("status");
+      const file = fileInput.files[0];
+
+      if (!file) {
+        status.textContent = "Please select a PDF file first.";
+        return;
+      }
+
+      status.textContent = "Processing locally...";
+
+      try {
+        // 2. Load uploaded PDF
+        const arrayBuffer = await file.arrayBuffer();
+        const srcDoc = await PDFDocument.load(arrayBuffer);
+        const totalPages = srcDoc.getPageCount();
+
+        // 3. Create output PDF (Landscape US Letter: 792 x 612 pt)
+        const outDoc = await PDFDocument.create();
+        const PAGE_W = 792;
+        const PAGE_H = 612;
+        const HALF_W = PAGE_W / 2; // 396 pt
+
+        const pageIndices = srcDoc.getPageIndices(); // [0, 1, 2, ..., totalPages - 1]
+        const embeddedPages = await outDoc.embedPdf(srcDoc, pageIndices)
+        const layout = arrangeBooklet(totalPages);
+
+        for (const [leftNum, rightNum] of layout) {
+          const sheet = outDoc.addPage([PAGE_W, PAGE_H]);
+
+          // Helper to scale and center a page into either half
+          const placePage = (pageNum, xOffset) => {
+            if (!pageNum) return;
+            const ep = embeddedPages[pageNum - 1];
+            const scale = Math.min(HALF_W / ep.width, PAGE_H / ep.height);
+            const drawW = ep.width * scale;
+            const drawH = ep.height * scale;
+            const x = xOffset + (HALF_W - drawW) / 2;
+            const y = (PAGE_H - drawH) / 2;
+            sheet.drawPage(ep, { x, y, width: drawW, height: drawH });
+          };
+
+          placePage(leftNum, 0);      // Left half
+          placePage(rightNum, HALF_W); // Right half
+        }
+
+        // 4. Trigger download
+        const outBytes = await outDoc.save();
+        const blob = new Blob([outBytes], { type: "application/pdf" });
+        const url = URL.createObjectURL(blob);
+
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = file.name.replace(/\.pdf$/i, "") + "-booklet.pdf";
+        a.click();
+        URL.revokeObjectURL(url);
+
+        status.textContent = `Done! Generated ${layout.length} pages (${layout.length / 2} double-sided sheets). Print double-sided, flip on short edge.`;
+      } catch (err) {
+        status.textContent = "Error: " + err.message;
+      }
+    });
+  </script>
+</body>
+</html>
